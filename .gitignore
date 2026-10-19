@@ -48,3 +48,27 @@ po/*~
 
 # RStudio Connect folder
 rsconnect/
+
+# never commit data
+*.bam
+*.bai
+*.cram
+*.vcf
+*.vcf.gz
+*.fastq*
+*.pat*
+*.rds
+*.RData
+*.csv
+*.tsv
+*.txt
+*.xlsx
+data/
+results/
+
+# python
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.venv/
+venv/
