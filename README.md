@@ -1,6 +1,6 @@
 # Teratoma tumour evolution
 
-Code for analysing laser-capture microbiopsy whole-genome, whole-transcriptome and EM-seq methylation data from '[Developmental patterning is an alternative axis of tumour evolution in genomically stable teratoma]'.
+Code for analysing laser-capture microbiopsy whole-genome, whole-transcriptome and EM-seq methylation data from 'Developmental patterning is an alternative axis of tumour evolution in genomically stable teratoma'.
 
 This repository contains **code only**. No sequencing data, derived individual-level data or clinical data are stored here.
 
