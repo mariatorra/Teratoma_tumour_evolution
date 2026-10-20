@@ -9,7 +9,6 @@ tree‑shape analyses.
 
 | Script | Purpose |
 |--------|---------|
-| `metric_method_comparison.R` | The three tree‑shape metrics and the cancer‑likeness score under three outgroup/trunk handlings (outgroup kept / outgroup removed / outgroup + trunk removed), with per‑panel Kruskal‑Wallis and pairwise tests — a robustness check that the cohort ordering (Developmental < Teratoma < Malignant GCT) is not an artefact of the metric definition. |
 | `primary_vs_relapse_topology.R` | Cancer‑likeness by group — Developmental, Primary teratoma, Relapse teratoma, Malignant GCT — with pairwise tests, resolving the teratoma cohort into primary vs relapse units. |
 
 Trunk fraction is the truncal (clonal) branch length divided by the **mean root‑to‑tip
