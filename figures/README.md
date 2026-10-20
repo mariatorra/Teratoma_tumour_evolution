@@ -11,8 +11,10 @@ Code to generate the teratoma spatial / tree‑shape figure panels.
 | `build_supp_figure.py` | Supplementary histology + microbiopsy distance‑matrix figure (**requires the `.ndpi` whole‑slide images**). |
 
 **Inputs** are set at the top of each script and must be pointed to locally‑obtained
-data. The phylogeny/spatial/tree‑shape panels build from trees + the distance tables
-produced in `05_spatial_variance/`. The two histology scripts import
+data. `manuscript_figures.R` also sources the tree‑shape metric engine
+`06_tree_shape/tree_shape_metrics.R` (path set by `TREE_SHAPE_METRICS_R` at the top of
+the script; the default assumes it is run from `figures/`). The phylogeny/spatial/tree‑shape
+panels build from trees + the distance tables produced in `05_spatial_variance/`. The two histology scripts import
 `teratoma_pipeline` from `05_spatial_variance/` and additionally require the whole‑slide
 `.ndpi` images (available under managed access; see the repository root README). Some
 figures were edited in external vector‑graphics software after R.

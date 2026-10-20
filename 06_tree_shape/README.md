@@ -2,13 +2,15 @@
 
 Size‑matched tree‑shape metrics and the cancer‑likeness score.
 
-The core tree‑shape metrics (trunk fraction, Pybus‑Harvey gamma, internal/terminal
-branch‑length ratio) and the pooled‑reference cancer‑likeness z‑score that drive the main
-figure are computed in `figures/manuscript_figures.R`. This folder holds the supporting
-tree‑shape analyses.
+The tree‑shape metric definitions live here, in `tree_shape_metrics.R`. The main‑figure
+script (`figures/manuscript_figures.R`) sources that file, so the figure code and the
+supporting analyses below share one implementation of the metrics. The pooled‑reference
+cancer‑likeness z‑score itself is assembled from these metrics in
+`figures/manuscript_figures.R`.
 
 | Script | Purpose |
 |--------|---------|
+| `tree_shape_metrics.R` | The tree‑shape metric engine: constants and metric definitions (trunk fraction, Pybus‑Harvey gamma, internal/terminal branch‑length ratio, absolute truncal length). Pure functions — reads no data; sourced by `figures/manuscript_figures.R`. |
 | `primary_vs_relapse_topology.R` | Cancer‑likeness by group — Developmental, Primary teratoma, Relapse teratoma, Malignant GCT — with pairwise tests, resolving the teratoma cohort into primary vs relapse units. |
 
 Trunk fraction is the truncal (clonal) branch length divided by the **mean root‑to‑tip
