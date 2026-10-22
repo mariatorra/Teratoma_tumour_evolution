@@ -10,7 +10,7 @@ Each Rmd documents its analysis steps and references the corresponding section o
 
 | Folder | Content |
 |---|---|
-| `01_variant_filtering/` | LCM-specific SNV/indel/SV filtering |
+| `01_variant_filtering/` | LCM-specific SNV/indel filtering |
 | `02_copy_number_cnLOH/` | cnLOH quantification and meiotic error classification |
 | `03_signatures/` | De novo extraction (SigProfilerExtractor, HDP), consensus and assignment |
 | `04_phylogenetics/` | Phylogeny reconstruction with [Sequoia](https://github.com/TimCoorens/Sequoia) |
