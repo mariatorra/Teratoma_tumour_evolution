@@ -1,0 +1,112 @@
+---
+title: "Meiotic error classification"
+output: github_document
+---
+  
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(eval = FALSE)
+```
+
+#pass samples pipeline RDS
+####Extract data
+```{r eval = T, echo = T, message = F, warning = F, error = F}
+#Filter for samples with meiotic errors that pass hmf pipeline (hmf_pass_samples.RDS -> lcm.sam)
+
+#Create df with relevant LOH and centromere info, focusing on autosomal chromosomes only 
+ctrmere.df<-data.frame()
+chrom.perc.df<-data.frame()
+sample.perc.df<-data.frame()
+for (j in (1:(length(lcm.sam)))){
+  ebi_file = list.files(path="/Users/mt26/Library/CloudStorage/GoogleDrive-mt26@sanger.ac.uk/My Drive/PhD/Raheleh/Teratoma/computational_analysis/1_Final_analyses/DNA/ebi_Jan_2025_final/final_run/cn_files/",pattern = lcm.sam[j])
+  temp=read.csv(paste("/Users/mt26/Library/CloudStorage/GoogleDrive-mt26@sanger.ac.uk/My Drive/PhD/Raheleh/Teratoma/computational_analysis/1_Final_analyses/DNA/ebi_Jan_2025_final/final_run/cn_files/",ebi_file, sep=""), header = T, sep = "\t") %>%
+    mutate(sample_id=lcm.sam[j], biopsy_id=substr(sample_id, 1,8), patient_id=substr(sample_id,1,7)) %>% dplyr::select(sample_id, biopsy_id, patient_id, chromosome, start, end, copyNumber, segmentStartSupport ,segmentEndSupport, minorAlleleCopyNumber, majorAlleleCopyNumber)
+  
+  if ("Y" %in% temp$chr) { #male, LOH set to 0 = NO for X and Y chr
+    temp$LOH <- ifelse(temp$chr %in% c("X", "Y"),0,ifelse(temp$minorAlleleCopyNumber < 0.49 & temp$majorAlleleCopyNumber > 0.5, 1, 0)) #you get a 1 if it's LOH, full loss of a region not considered LOH.
+  } else { #female
+    temp$LOH <- ifelse(temp$minorAlleleCopyNumber < 0.49 & temp$majorAlleleCopyNumber > 0.5, 1, 0)
+  }
+  
+  #PERCENTAGE DF - calculations, different method between males and females
+  ##SIZE OF GENOME MALES AND FEMALES DIFFERS SO ENSURE THIS TAKEN INTO ACCOUNT IN THE %
+  perc.df<- temp %>% group_by(chromosome) %>% mutate(fragment_length = end - start + 1,chromosome_length = max(end)) %>% ungroup() %>% 
+    mutate(
+      genome_length=sum(unique(chromosome_length)), 
+      autosome_length = sum(unique(chromosome_length[chromosome %in% as.character(1:22)])),
+      percentage_perchromosome = (fragment_length / chromosome_length), 
+      percentage_genome=(fragment_length/genome_length),
+      percentage_autosome=ifelse(chromosome %in% c("X", "Y"), 0, fragment_length / autosome_length),
+      perc_LOH_perchromosome_split=LOH*percentage_perchromosome, 
+      perc_genome_LOH_split=LOH*percentage_genome,
+      perc_autosome_LOH_split=LOH*percentage_autosome,
+      perc_LOH_sample_genome=sum(perc_genome_LOH_split),
+      perc_LOH_sample_autosome=sum(perc_autosome_LOH_split)
+    ) %>% group_by(chromosome) %>% mutate(perc_LOH_chr_total=sum(perc_LOH_perchromosome_split)) %>% ungroup()
+  
+  #PERCENTAGE DF - summary
+  chr.df<- perc.df %>% dplyr::select(sample_id, biopsy_id, patient_id, chromosome, perc_LOH_chr_total) %>% distinct(chromosome, .keep_all = T)  #a) chromosome
+  sam.perc.df <- perc.df %>% dplyr::select(sample_id, biopsy_id, patient_id, perc_LOH_sample_genome, perc_LOH_sample_autosome) %>% distinct(sample_id, .keep_all = T) #b) xsample genome & autosome
+  
+  #CENTROMERE DF
+  temp$LOH<-as.numeric(temp$LOH)
+  ctrm.df<- temp %>% filter(segmentStartSupport == "CENTROMERE" | segmentEndSupport == "CENTROMERE") %>% group_by(chromosome) %>% 
+    mutate(CentromereAvg=mean(LOH), discrepancy=ifelse(CentromereAvg==0.5, "YES", "NO")) %>% dplyr::select(sample_id, biopsy_id, patient_id, chromosome, start, end, copyNumber, segmentStartSupport, segmentEndSupport, minorAlleleCopyNumber, majorAlleleCopyNumber, CentromereAvg, discrepancy) %>% ungroup #centromereavg is centromere avg left and right
+  
+  #Add sample to master df
+  ctrmere.df<-rbind(ctrmere.df, ctrm.df)
+  chrom.perc.df<-rbind(chrom.perc.df, chr.df)
+  sample.perc.df<-rbind(sample.perc.df, sam.perc.df)
+}
+
+rm(ctrm.df, chr.df, sam.perc.df, perc.df, temp)
+
+##Total LOH summary
+loh_summary <- sample.perc.df %>%
+  dplyr::group_by(patient_id) %>%
+  dplyr::summarise(
+    n_samples = dplyr::n(),
+    genome_LOH_mean = mean(perc_LOH_sample_genome, na.rm = TRUE)*100,
+    genome_LOH_median = median(perc_LOH_sample_genome, na.rm = TRUE)*100,
+    autosome_LOH_mean = mean(perc_LOH_sample_autosome, na.rm = TRUE)*100,
+    autosome_LOH_median = median(perc_LOH_sample_autosome, na.rm = TRUE)*100
+  )
+
+View(loh_summary %>% mutate(across(contains("LOH"), ~ format(.x, scientific = FALSE)))) 
+
+##Per chromosome patient summary LOH
+loh_chr_summary <- chrom.perc.df %>%
+  group_by(patient_id, chromosome) %>%
+  summarise(
+    mean_LOH = mean(perc_LOH_chr_total, na.rm = TRUE)*100,
+    median_LOH = median(perc_LOH_chr_total, na.rm = TRUE)*100,
+    .groups = "drop"
+  )
+View(loh_chr_summary %>% mutate(across(contains("LOH"), ~ format(.x, scientific = FALSE)))) 
+
+#Centromere summary
+
+centromere_summary <- ctrmere.df %>%
+  dplyr::select(sample_id, patient_id, chromosome, CentromereAvg, discrepancy) %>%
+  dplyr::distinct() %>%
+  dplyr::group_by(patient_id, chromosome) %>%
+  dplyr::summarise(
+    values = paste(sort(unique(CentromereAvg)), collapse = ","),
+    .groups = "drop"
+  ) %>%
+  dplyr::mutate(
+    values = dplyr::case_when(
+      values == "0,1" ~ "B",
+      values == "0,0.5" ~ "0",
+      TRUE ~ values  # all other values remain unchanged
+    )
+  )
+
+files_to_write<-list(xpat_LOH=loh_summary, xpat_LOH_chr=loh_chr_summary, xpat_centromere=centromere_summary)
+
+iwalk(files_to_write, ~ write.csv(.x, file = paste0("~",.y, ".csv"), row.names = FALSE))
+```
+
+
+
+
+
