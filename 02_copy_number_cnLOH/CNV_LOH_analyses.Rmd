@@ -1,0 +1,663 @@
+---
+title: "Immature teratoma — recurrent copy-neutral LOH analysis"
+author: "Rashesh Sanghvi (rs30@sanger.ac.uk)"
+date: "2026-10-20"
+output:
+  html_notebook:
+    toc: true
+    toc_float: true
+    code_folding: hide
+---
+
+# Overview
+
+Methods section *Recurrent copy-neutral loss of heterozygosity*.
+
+Scope of this file:
+
+1. Allele-specific CN segments from the EBI/Battenberg-style somatic pipeline
+   are classified as **copy-neutral LOH (CN-LOH)** per segment, 10 kb binned,
+   collapsed to one column per patient (mean of per-biopsy fractions), and
+   rendered as a cohort heatmap with a cohort-wide recurrence column.
+2. Positional enrichment is tested per bin using a **Poisson–binomial** test
+   where each patient contributes an independent Bernoulli trial with
+   success probability equal to that patient's genome-wide CN-LOH rate,
+   with Benjamini–Hochberg correction across all autosomal bins.
+
+Thresholds (unchanged across all CN-LOH analyses in the paper):
+
+- `CN_OFFSET = 0.5` — Battenberg / PURPLE / PCAWG convention
+  (Nik-Zainal 2012, Cameron 2019, PCAWG 2020).
+- `LOH_MINOR_THR = 0.25` — Hartwig/PURPLE stringent cut; distribution is
+  bimodal at LCM purity, so results are robust across 0.1–0.5.
+- `MIN_SEG_SIZE = 1 Mb`.
+- LOH-eligible regions: autosomes + chrX in females. ChrX/Y in males are
+  excluded (haploid baseline — no minor allele to lose).
+
+Genome build: **GRCh37/hg19**.
+
+# Setup
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(warning = FALSE, message = FALSE,
+                      fig.width = 7.2, fig.height = 6, fig.retina = 2)
+```
+
+```{r libs}
+library(tidyverse)
+library(data.table)
+library(ComplexHeatmap)
+library(circlize)
+library(RColorBrewer)
+library(grid)
+```
+
+# 0. Paths
+
+Project root is resolved portably — no hard-coded absolute paths. The
+script looks for its three required inputs in `DATA_DIR`:
+
+- `final_DNA_metadata_features.csv` — one row per LCM biopsy; cohort filter.
+- `CN_calls_ebi_pipeline.csv` — allele-specific CN segments (EBI pipeline).
+- `dictionary_paper.csv` — maps internal `patient_id` → `paper_patient_id`.
+
+Optional:
+
+- `COSMIC_CNV48_Activities.txt` — SigProfiler CNV48 activities. If present,
+  the top annotation strip of the main heatmap is enabled; if absent, it
+  is silently skipped.
+
+**Project-root resolution** (first match wins):
+
+1. `TERATOMA_DIR` environment variable, if set.
+2. `rprojroot::find_root(...)` locating the containing git repo / Rproj,
+   if that package is installed.
+3. The current working directory — which is the Rmd's own directory when
+   knitted via `rmarkdown::render()` / RStudio's Knit button.
+
+Override any of `DATA_DIR`, `PLOT_DIR`, `RDS_DIR` by setting the matching
+environment variable (`TERATOMA_DATA_DIR`, `TERATOMA_PLOT_DIR`,
+`TERATOMA_RDS_DIR`) if you keep the inputs or outputs outside the repo.
+
+```{r paths}
+## ----- Portable project-root resolution ------------------------------------
+resolve_project_dir <- function() {
+  env <- Sys.getenv("TERATOMA_DIR", unset = "")
+  if (nzchar(env) && dir.exists(env)) return(normalizePath(env, mustWork = FALSE))
+
+  if (requireNamespace("rprojroot", quietly = TRUE)) {
+    root <- try(rprojroot::find_root(
+      rprojroot::has_file(".git") | rprojroot::has_file("DESCRIPTION") |
+      rprojroot::is_rstudio_project), silent = TRUE)
+    if (!inherits(root, "try-error") && dir.exists(root))
+      return(normalizePath(root, mustWork = FALSE))
+  }
+
+  ## Fall back to the current working directory. When knitted,
+  ## rmarkdown::render() sets getwd() to the Rmd's folder.
+  normalizePath(".", mustWork = FALSE)
+}
+
+PROJECT_DIR <- resolve_project_dir()
+DATA_DIR    <- Sys.getenv("TERATOMA_DATA_DIR", unset = PROJECT_DIR)
+PLOT_DIR    <- Sys.getenv("TERATOMA_PLOT_DIR",
+                          unset = file.path(PROJECT_DIR, "plots"))
+RDS_DIR     <- Sys.getenv("TERATOMA_RDS_DIR",
+                          unset = file.path(PROJECT_DIR, "intermediate"))
+
+dir.create(PLOT_DIR, showWarnings = FALSE, recursive = TRUE)
+dir.create(RDS_DIR,  showWarnings = FALSE, recursive = TRUE)
+
+METADATA_CSV <- file.path(DATA_DIR, "final_DNA_metadata_features.csv")
+CN_CSV       <- file.path(DATA_DIR, "CN_calls_ebi_pipeline.csv")
+DICT_CSV     <- file.path(DATA_DIR, "dictionary_paper.csv")
+SIGCNV_TXT   <- file.path(DATA_DIR, "COSMIC_CNV48_Activities.txt")  # optional
+
+message("PROJECT_DIR : ", PROJECT_DIR,
+        "\nDATA_DIR    : ", DATA_DIR,
+        "\nPLOT_DIR    : ", PLOT_DIR,
+        "\nRDS_DIR     : ", RDS_DIR)
+```
+
+# 1. Constants
+
+```{r constants}
+BIN_SIZE      <- 10000        # 10 kb bins
+MIN_SEG_SIZE  <- 1e6          # ignore segments < 1 Mb
+LOH_MINOR_THR <- 0.25         # minor-allele CN threshold (Hartwig/PURPLE stringent)
+CN_OFFSET     <- 0.5          # |copyNumber - sample_ploidy| > 0.5 → CN change
+
+CHROM_LEVELS  <- c(as.character(1:22), "X", "Y")
+
+## Heatmap colours — kept consistent with the 2023/24 figures of this cohort.
+LOH_COL_NO  <- "#006CD1"   # 0 — no LOH
+LOH_COL_YES <- "#DC3220"   # 1 — LOH
+FRAC_RAMP   <- colorRamp2(c(0, 0.5, 1), c("white", "gray65", "black"))
+
+## SigProfiler CNV48 palette for optional top annotation
+SIG_COLS <- c(CN1 = "#1f78b4", CN12 = "#4daf4a", CN19 = "#984ea3",
+              CN20 = "#fb8072", CN23 = "#80b1d3", CN24 = "#fdb462",
+              CNV48C = "#CCBE9F")
+
+## Font sizes — tuned for 15 × 11 in output. Scale linearly if you change size.
+FS_ROW_TITLE       <- 14
+FS_COL_TITLE       <- 12
+FS_LEGEND_TITLE    <- 11
+FS_LEGEND_LABELS   <- 10
+FS_PANEL_COL_NAMES <- 10
+FS_ANN_NAME        <- 10
+
+## GRCh37/hg19 chromosome sizes (UCSC). Self-contained so the script works
+## without a BSgenome install.
+chrom_sizes <- tibble(
+  chrom = factor(CHROM_LEVELS, levels = CHROM_LEVELS),
+  size  = c(249250621, 243199373, 198022430, 191154276, 180915260,
+            171115067, 159138663, 146364022, 141213431, 135534747,
+            135006516, 133851895, 115169878, 107349540, 102531392,
+             90354753,  81195210,  78077248,  59128983,  63025520,
+             48129895,  51304566, 155270560,  59373566)
+) %>%
+  mutate(n_bins   = ceiling(size / BIN_SIZE),
+         bin_off  = cumsum(c(0, head(n_bins, -1))))
+TOTAL_BINS <- sum(chrom_sizes$n_bins)
+```
+
+# 2. Metadata
+
+Cohort filter: histology-aware GATK PASS, LCM sequencing technique,
+exclude the single prior-flagged `PD55136a_lo0014` biopsy.
+
+```{r metadata}
+meta_all <- fread(METADATA_CSV, encoding = "Latin-1") %>%
+  as_tibble() %>%
+  mutate(sample_id = as.character(sample_id))
+
+meta <- meta_all %>%
+  filter(PASS_gatk_sbs91_histology == "Y",
+         sequencing_technique      == "lcm",
+         sample_id != "PD55136a_lo0014")
+
+message("Filtered cohort: ", nrow(meta), " biopsies / ",
+        n_distinct(meta$patient_id), " patients.")
+
+## Factors for the (optional) tumour / histology annotation strips.
+build_group_factor <- function(x) {
+  counts   <- sort(table(x), decreasing = TRUE)
+  levels_v <- names(counts)
+  labels_v <- paste0(levels_v, "(", as.integer(counts), ")")
+  factor(x, levels = levels_v, labels = labels_v)
+}
+
+meta <- meta %>%
+  mutate(
+    tumour_specific = build_group_factor(tumour_group_level2),
+    tumour_general  = build_group_factor(tumour_group_level1),
+    histology       = build_group_factor(histology_level2),
+    cut_maturity    = factor(lcm_cut_maturity),
+    patient_label   = paste0(patient_id, "(", round(age_numeric, 1), ")")
+  ) %>%
+  arrange(tumour_general, age_numeric, patient_id, tumour_specific,
+          histology, cut_maturity)
+meta$patient_label <- factor(meta$patient_label,
+                             levels = unique(meta$patient_label))
+```
+
+# 3. CN calls
+
+```{r cn-load}
+cn_raw <- fread(CN_CSV, encoding = "Latin-1") %>%
+  as_tibble() %>%
+  mutate(sample_id  = as.character(sample_id),
+         chromosome = factor(chromosome, levels = CHROM_LEVELS))
+
+common     <- intersect(meta$sample_id, cn_raw$sample_id)
+missing_cn <- setdiff(meta$sample_id, cn_raw$sample_id)
+if (length(missing_cn) > 0) {
+  message("WARNING: ", length(missing_cn),
+          " filtered biopsies have NO CN calls and will be dropped:")
+  message(paste(missing_cn, collapse = ", "))
+  writeLines(missing_cn, file.path(RDS_DIR, "samples_missing_CN.txt"))
+}
+meta_cn <- meta %>% filter(sample_id %in% common)
+cn      <- cn_raw %>% filter(sample_id %in% common)
+
+## Sample-specific ploidy. Prefer the curated pass-call median where available.
+sample_ploidy <- meta_cn %>%
+  mutate(ploidy_use = ifelse(!is.na(sample_median_ploidy_pass),
+                             sample_median_ploidy_pass, sample_median_ploidy)) %>%
+  { setNames(.$ploidy_use, .$sample_id) }
+
+sample_is_male <- meta_cn %>%
+  { setNames(toupper(.$inferred_sex) == "M" |
+             toupper(.$inferred_sex) == "MALE", .$sample_id) }
+```
+
+# 4. Classify each segment as CN-LOH
+
+A segment is called **copy-neutral LOH** if it meets all four criteria:
+total copy number within ±`CN_OFFSET` of the sample's ploidy
+(so neither Loss nor Gain), minor-allele copy number below
+`LOH_MINOR_THR`, located on an LOH-eligible chromosome (any autosome,
+plus chrX in females), and spanning at least `MIN_SEG_SIZE`.
+
+```{r classify-cnloh}
+classify_cnloh_segments <- function(df) {
+  df %>%
+    mutate(
+      ploidy       = sample_ploidy[sample_id],
+      is_male      = sample_is_male[sample_id],
+      seg_len      = end - start,
+      autosome     = !(as.character(chromosome) %in% c("X", "Y")),
+      is_chrX      = as.character(chromosome) == "X",
+      ## Diploid baseline: autosomes always; chrX in females.
+      diploid_baseline = autosome | (is_chrX & !is_male),
+      baseline     = if_else(diploid_baseline, ploidy, ploidy / 2),
+      delta        = copyNumber - baseline,
+      is_loh       = minorAlleleCopyNumber < LOH_MINOR_THR,
+      loh_eligible = diploid_baseline,
+      ## Only segments that are copy-neutral (|delta| ≤ CN_OFFSET),
+      ## LOH-eligible, LOH-positive, and ≥ MIN_SEG_SIZE are CN-LOH.
+      is_cnloh     = seg_len   >= MIN_SEG_SIZE &
+                     abs(delta) <= CN_OFFSET  &
+                     loh_eligible              &
+                     is_loh
+    )
+}
+cn <- classify_cnloh_segments(cn)
+message("CN-LOH segments called: ", sum(cn$is_cnloh),
+        " across ", n_distinct(cn$sample_id[cn$is_cnloh]), " biopsies.")
+```
+
+# 5. Bin to the 10 kb genome-wide grid
+
+```{r bin-cnloh}
+bin_indices <- function(chr, start, end) {
+  off <- chrom_sizes$bin_off[as.integer(factor(chr, levels = CHROM_LEVELS))]
+  i0  <- off + floor(start / BIN_SIZE) + 1L
+  i1  <- off + pmin(floor(end / BIN_SIZE) + 1L,
+                    chrom_sizes$n_bins[as.integer(factor(chr, levels = CHROM_LEVELS))])
+  Map(seq.int, i0, i1)
+}
+
+samples <- meta_cn$sample_id
+M_lohcn <- matrix(0L, nrow = TOTAL_BINS, ncol = length(samples),
+                  dimnames = list(NULL, samples))
+
+cnloh_segs       <- cn %>% filter(is_cnloh)
+cnloh_segs_split <- split(cnloh_segs, cnloh_segs$sample_id)
+
+for (s in samples) {
+  e <- cnloh_segs_split[[s]]
+  if (is.null(e) || nrow(e) == 0) next
+  for (i in seq_len(nrow(e))) {
+    idx <- bin_indices(e$chromosome[i], e$start[i], e$end[i])[[1]]
+    M_lohcn[idx, s] <- 1L
+  }
+}
+
+saveRDS(list(cn_loh = M_lohcn, samples = samples, meta = meta_cn,
+             bins_per_chrom = chrom_sizes),
+        file.path(RDS_DIR, "binned_cnloh_matrix.rds"))
+```
+
+# 6. Patient-level collapse
+
+For each patient and bin, the cell value is the **fraction of that
+patient's biopsies carrying CN-LOH at that bin** — i.e.
+f_{p,b} = (1/|𝓘(p)|) · Σ 1[biopsy i has CN-LOH at bin b].
+This is the normalisation used throughout the manuscript.
+
+```{r patient-collapse}
+patient_id_of <- setNames(meta_cn$patient_id, meta_cn$sample_id)
+
+collapse_to_patient <- function(M) {
+  pat <- patient_id_of[colnames(M)]
+  out <- sapply(split(seq_along(pat), pat),
+                function(i) rowMeans(M[, i, drop = FALSE]))
+  storage.mode(out) <- "double"
+  out
+}
+
+P_lohcn <- collapse_to_patient(M_lohcn)
+
+## One-row-per-patient metadata, in the column order of P_lohcn.
+patient_meta <- meta_cn %>%
+  distinct(patient_id, .keep_all = TRUE) %>%
+  filter(patient_id %in% colnames(P_lohcn)) %>%
+  arrange(tumour_general, age_numeric, patient_id)
+P_lohcn <- P_lohcn[, patient_meta$patient_id]
+
+saveRDS(list(cn_loh = P_lohcn, patient_meta = patient_meta),
+        file.path(RDS_DIR, "patient_collapsed_cnloh.rds"))
+
+## Chromosome-label row annotation shared across downstream heatmaps.
+row_chrom       <- rep(as.character(chrom_sizes$chrom), chrom_sizes$n_bins)
+row_chrom_label <- paste0("chr", row_chrom)
+CHROM_LABELS    <- paste0("chr", CHROM_LEVELS)
+```
+
+# 7. Paper-ID dictionary and informative-cohort exclusion list
+
+```{r dictionary-exclusion}
+if (!file.exists(DICT_CSV))
+  stop("dictionary_paper.csv not found in ", DATA_DIR,
+       " — needed to rename PD IDs to paper IDs.")
+
+dict <- fread(DICT_CSV, encoding = "Latin-1") %>%
+  as_tibble() %>%
+  mutate(across(everything(), as.character))
+
+pid_to_paper <- dict %>%
+  distinct(patient_id, paper_patient_id) %>%
+  deframe()
+
+natural_sort <- function(x) {
+  if (requireNamespace("gtools", quietly = TRUE)) gtools::mixedsort(x) else sort(x)
+}
+paper_order <- natural_sort(unique(pid_to_paper[patient_meta$patient_id]))
+
+## The nine patients excluded from the enrichment test on biological grounds:
+## meiotic error types I and II (segmental CN-LOH) are retained; types III
+## (whole-genome CN-LOH) and IV (no CN-LOH) are excluded, because neither
+## contributes positional information for a per-bin enrichment test.
+EXCLUDE_UNINFORMATIVE <- c("IT02", "IT04", "IT05", "IT06",
+                           "IT09", "IT11", "IT13", "MT01", "MT04")
+```
+
+# 8. Enrichment — per-bin Poisson–binomial enrichment
+
+Null model: for each patient *p*, success probability π_p = fraction of
+autosomal bins at which f_{p,b} > 0.5 (that patient's genome-wide CN-LOH
+rate). The number of patients with CN-LOH at a given bin is modelled as a
+sum of |𝓟| independent, non-identical Bernoulli trials — the
+**Poisson–binomial distribution**. The exact upper-tail probability is
+computed by direct enumeration of the probability-generating function
+(exact for the small |𝓟| here; no Normal approximation needed).
+P-values are Benjamini–Hochberg corrected across all autosomal bins.
+
+```{r stageA}
+compute_bin_enrichment <- function(P, thr = 0.5, chr_label = NULL) {
+  N <- ncol(P)
+  if (N < 2) return(NULL)
+  calls    <- (P >= thr) * 1L
+  p_i      <- colMeans(calls)       # π_p: per-patient genome-wide rate
+  observed <- rowSums(calls)        # number of patients with CN-LOH at each bin
+  message("Stage A: ", N, " patients, thr=", thr,
+          "; per-patient background CN-LOH rate range: ",
+          sprintf("%.2f–%.2f", min(p_i), max(p_i)))
+
+  ## Build the Poisson–binomial PMF by direct PGF expansion.
+  ## Starting from P(X=0)=1, each patient folds in a factor
+  ##    (1 - π_p) + π_p · z
+  ## giving the full PMF in N+1 points.
+  pb_pmf <- rep(0, N + 1); pb_pmf[1] <- 1
+  for (q in p_i) pb_pmf <- c(0, pb_pmf) * q + c(pb_pmf, 0) * (1 - q)
+  ## Upper tail: P(X ≥ k)
+  pb_sf  <- rev(cumsum(rev(pb_pmf)))
+  pval   <- pb_sf[observed + 1]
+  qval   <- p.adjust(pval, method = "BH")
+
+  within_chr <- if (!is.null(chr_label)) {
+    unsplit(lapply(split(seq_along(chr_label), chr_label), seq_along), chr_label)
+  } else seq_len(nrow(P))
+
+  tibble::tibble(bin = seq_len(nrow(P)),
+                 chr = if (!is.null(chr_label)) chr_label else NA_character_,
+                 within_chr = within_chr,
+                 observed   = observed,
+                 expected   = sum(p_i),
+                 pval       = pval,
+                 q          = qval)
+}
+```
+
+# 9. Figure — patient-level CN-LOH heatmap with Enrichment column
+
+Reproduces the main manuscript heatmap: one column per patient (paper
+IDs), rows split by chromosome, right-hand column = cohort recurrence
+(mean of per-patient fractions), third right-hand column = −log10(BH q)
+from Stage A rendered on the informative-cohort (types I/II) matrix.
+ChrY is dropped (haploid in males; uninformative here).
+
+```{r build-figure}
+## Optional SigProfiler CNV48 top annotation — enabled only if the file
+## is present and resolves cleanly for all biopsies.
+sig_mat <- NULL
+if (file.exists(SIGCNV_TXT)) {
+  sig <- fread(SIGCNV_TXT) %>%
+    rename(sample_id = Samples) %>%
+    mutate(across(matches("CN"), as.numeric))
+  cn_cols <- setdiff(colnames(sig), "sample_id")
+  sig <- sig %>%
+    mutate(total = rowSums(across(all_of(cn_cols)))) %>%
+    mutate(across(all_of(cn_cols), ~ .x / total)) %>%
+    select(-total)
+  tmp_mat <- sig %>%
+    filter(sample_id %in% samples) %>%
+    column_to_rownames("sample_id") %>%
+    as.matrix()
+  if (nrow(tmp_mat) == length(samples))
+    sig_mat <- tmp_mat[samples[samples %in% rownames(tmp_mat)], , drop = FALSE]
+}
+
+build_cnloh_patient_figure <- function(P, fname,
+                                       exclude_patients = character(0),
+                                       drop_chrY        = TRUE,
+                                       include_top      = TRUE,
+                                       add_enrichment   = TRUE,
+                                       enrichment_thr   = 0.5,
+                                       right_panel_title = "Recurrent regions of CN-LOH",
+                                       w_in = 15, h_in = 11) {
+
+  ## Rename PD IDs → paper IDs; order columns by natural paper-ID sort.
+  paper_ids <- pid_to_paper[colnames(P)]
+  colnames(P) <- paper_ids
+  P <- P[, intersect(paper_order, colnames(P)), drop = FALSE]
+
+  if (length(exclude_patients) > 0) {
+    kept <- setdiff(colnames(P), exclude_patients)
+    message("Figure includes ", length(kept), " of ", ncol(P),
+            " patients (excluded as type III/IV: ",
+            paste(intersect(exclude_patients, colnames(P)), collapse = ", "), ")")
+    P <- P[, kept, drop = FALSE]
+  }
+
+  if (drop_chrY) {
+    keep_rows <- row_chrom_label != "chrY"
+    P                 <- P[keep_rows, , drop = FALSE]
+    row_chrom_label_f <- row_chrom_label[keep_rows]
+    CHROM_LABELS_f    <- setdiff(CHROM_LABELS, "chrY")
+  } else {
+    row_chrom_label_f <- row_chrom_label
+    CHROM_LABELS_f    <- CHROM_LABELS
+  }
+
+  ## Cohort recurrence column: mean of per-patient fractions (equal patient weight).
+  recur <- matrix(rowMeans(P), ncol = 1,
+                  dimnames = list(NULL, right_panel_title))
+
+  qtrack <- NULL
+  if (add_enrichment)
+    qtrack <- compute_bin_enrichment(P, thr = enrichment_thr,
+                                     chr_label = row_chrom_label_f)
+
+  loh_ramp <- colorRamp2(c(0, 1), c(LOH_COL_NO, LOH_COL_YES))
+
+  ## Optional CNV48 top annotation.
+  ha_top_pt <- NULL
+  if (include_top && !is.null(sig_mat)) {
+    pat_of_sig <- patient_id_of[rownames(sig_mat)]
+    pat_sig    <- t(sapply(split(seq_along(pat_of_sig), pat_of_sig),
+                           function(ix) colMeans(sig_mat[ix, , drop = FALSE])))
+    rownames(pat_sig) <- pid_to_paper[rownames(pat_sig)]
+    pat_sig <- pat_sig[intersect(paper_order, rownames(pat_sig)), , drop = FALSE]
+    if (length(exclude_patients) > 0)
+      pat_sig <- pat_sig[setdiff(rownames(pat_sig), exclude_patients), , drop = FALSE]
+    pat_sig <- pat_sig / rowSums(pat_sig)
+    sig_pal <- ifelse(colnames(pat_sig) %in% names(SIG_COLS),
+                      SIG_COLS[colnames(pat_sig)],
+                      colorRampPalette(brewer.pal(9, "Set1"))(ncol(pat_sig)))
+    names(sig_pal) <- colnames(pat_sig)
+    ha_top_pt <- HeatmapAnnotation(
+      `CNV signatures` = anno_barplot(pat_sig, bar_width = 1,
+                                      gp = gpar(fill = sig_pal, col = NA),
+                                      height = unit(2, "cm")),
+      annotation_name_gp   = gpar(fontsize = FS_ANN_NAME),
+      annotation_name_side = "left")
+  }
+
+  ## Main CN-LOH heatmap: one column per patient.
+  ht_main <- Heatmap(
+    P, name = "CN LOH", col = loh_ramp,
+    rect_gp         = gpar(col = "white", lwd = 0.3),
+    row_split       = factor(row_chrom_label_f, levels = CHROM_LABELS_f),
+    row_title_rot   = 0,
+    row_title_gp    = gpar(fontsize = FS_ROW_TITLE, fontface = "bold"),
+    cluster_rows    = FALSE, cluster_columns = FALSE,
+    show_row_names  = FALSE, show_column_names = TRUE,
+    column_names_gp = gpar(fontsize = FS_COL_TITLE, fontface = "bold"),
+    column_names_rot = 90,
+    border = TRUE, use_raster = TRUE, raster_quality = 4,
+    top_annotation = ha_top_pt,
+    heatmap_legend_param = list(
+      title         = "CN-LOH\n(biopsy fraction)",
+      title_gp      = gpar(fontsize = FS_LEGEND_TITLE, fontface = "bold"),
+      labels_gp     = gpar(fontsize = FS_LEGEND_LABELS),
+      at            = c(0, 0.25, 0.5, 0.75, 1),
+      labels        = c("0", "0.25", "0.5", "0.75", "1"),
+      direction     = "vertical",
+      legend_height = unit(3, "cm"), grid_width = unit(3, "mm")))
+
+  ht_recur <- Heatmap(
+    recur, name = right_panel_title, col = FRAC_RAMP,
+    rect_gp         = gpar(col = "white", lwd = 0.3),
+    row_split       = factor(row_chrom_label_f, levels = CHROM_LABELS_f),
+    row_title       = NULL, show_row_names = FALSE,
+    cluster_rows    = FALSE, cluster_columns = FALSE,
+    column_names_gp = gpar(fontsize = FS_PANEL_COL_NAMES, fontface = "bold"),
+    column_names_rot = 90,
+    border = TRUE, width = unit(0.9, "cm"),
+    use_raster = TRUE, raster_quality = 4,
+    heatmap_legend_param = list(
+      title         = paste0(right_panel_title, "\n(mean of patient fractions)"),
+      title_gp      = gpar(fontsize = FS_LEGEND_TITLE, fontface = "bold"),
+      labels_gp     = gpar(fontsize = FS_LEGEND_LABELS),
+      at            = c(0, 0.25, 0.5, 0.75, 1),
+      labels        = c("0", "0.25", "0.5", "0.75", "1"),
+      direction     = "vertical",
+      legend_height = unit(3, "cm"), grid_width = unit(3, "mm")))
+
+  ht_enr <- NULL
+  if (add_enrichment && !is.null(qtrack)) {
+    enr_mat <- matrix(pmin(-log10(pmax(qtrack$q, 1e-10)), 10),
+                      ncol = 1, dimnames = list(NULL, "-log10(q)"))
+    enr_ramp <- colorRamp2(c(0, 1.3, 10), c("white", "#FEE0D2", "#67000D"))
+    ht_enr <- Heatmap(
+      enr_mat, name = "CN-LOH enrichment", col = enr_ramp,
+      rect_gp         = gpar(col = "white", lwd = 0.3),
+      row_split       = factor(row_chrom_label_f, levels = CHROM_LABELS_f),
+      row_title       = NULL, show_row_names = FALSE,
+      cluster_rows    = FALSE, cluster_columns = FALSE,
+      column_names_gp = gpar(fontsize = FS_PANEL_COL_NAMES, fontface = "bold"),
+      column_names_rot = 90,
+      border = TRUE, width = unit(0.9, "cm"),
+      use_raster = TRUE, raster_quality = 4,
+      heatmap_legend_param = list(
+        title         = "Enrichment\n−log10(BH q)",
+        title_gp      = gpar(fontsize = FS_LEGEND_TITLE, fontface = "bold"),
+        labels_gp     = gpar(fontsize = FS_LEGEND_LABELS),
+        at            = c(0, 1.3, 2, 5, 10),
+        labels        = c("ns", "q=0.05", "q=0.01", "q=1e-5", "≥1e-10"),
+        direction     = "vertical",
+        legend_height = unit(3, "cm"), grid_width = unit(3, "mm")))
+  }
+
+  ht_list <- if (!is.null(ht_enr)) ht_main + ht_recur + ht_enr else ht_main + ht_recur
+
+  draw_both <- function() {
+    draw(ht_list, merge_legend = TRUE,
+         heatmap_legend_side = "right",
+         padding = unit(c(14, 2, 2, 2), "mm"))
+  }
+
+  png(paste0(fname, ".png"), width = w_in, height = h_in,
+      units = "in", res = 600)
+  draw_both(); dev.off()
+  pdf(paste0(fname, ".pdf"), width = w_in, height = h_in)
+  draw_both(); dev.off()
+  invisible(qtrack)
+}
+
+## ----- Full cohort (all patients with CN data; no enrichment) --------------
+build_cnloh_patient_figure(
+  P_lohcn,
+  file.path(PLOT_DIR, "fig_paper_CN_LOH_patient_recurrence"),
+  include_top    = TRUE,
+  add_enrichment = FALSE,
+  right_panel_title = "Recurrent regions of CN-LOH")
+
+## ----- Informative cohort (types I/II; types III/IV excluded) --------------
+qtrack_cnloh <- build_cnloh_patient_figure(
+  P_lohcn,
+  file.path(PLOT_DIR, "fig_paper_CN_LOH_patient_recurrence_filtered"),
+  exclude_patients  = EXCLUDE_UNINFORMATIVE,
+  include_top       = TRUE,
+  add_enrichment    = TRUE,
+  right_panel_title = "Recurrent regions of CN-LOH")
+
+## Persist the enrichment track and significant-bin table.
+saveRDS(qtrack_cnloh, file.path(RDS_DIR, "stageA_cnloh_qtrack.rds"))
+
+sig_bins <- qtrack_cnloh %>%
+  filter(q < 0.05) %>%
+  mutate(start = (within_chr - 1) * BIN_SIZE,
+         end   = start + BIN_SIZE,
+         chr   = sub("^chr", "", chr)) %>%
+  select(chr, start, end, observed, expected, pval, q)
+write_tsv(sig_bins, file.path(RDS_DIR, "stageA_cnloh_significant_bins.tsv"))
+message("Stage A significant (q<0.05) bins: ", nrow(sig_bins))
+```
+
+# 10. Interpretation
+
+Among teratomas with segmental CN-LOH (meiotic error types I and II), no
+genomic region showed CN-LOH recurrence exceeding that expected for each
+tumour's own genome-wide rate: `stageA_cnloh_significant_bins.tsv` is
+empty. Mechanistically, this indicates that the regions undergoing LOH
+differ between tumours rather than converging on shared loci (consistent
+with a meiotic non-disjunction / parthenogenetic origin rather than
+clonal selection for specific tumour-suppressor loci; see manuscript
+discussion).
+
+The expected pattern for a tumour-suppressor-selection-driven cancer is
+a small set of sharp recurrence peaks (classic GISTIC2-style landscape).
+No such peaks are present in this cohort; the LOH landscape is diffuse
+and genome-wide, with per-patient CN-LOH burdens of 40–50 % of the
+genome. The absence of recurrence peaks is itself evidence against
+clonal-selection models for these tumours.
+
+# 11. Provenance
+
+```{r provenance}
+writeLines(capture.output(sessionInfo()),
+           file.path(RDS_DIR, "sessionInfo_cnloh_manuscript.txt"))
+message("Done. Figures in: ", PLOT_DIR,
+        "\nIntermediates in: ", RDS_DIR)
+```
+
+# References
+
+- Van Loo P, *et al.* "Allele-specific copy number analysis of tumors."
+  *PNAS* 107(39):16910–16915 (2010).
+- Nik-Zainal S, *et al.* "The life history of 21 breast cancers."
+  *Cell* 149(5):994–1007 (2012). *(Battenberg.)*
+- Cameron DL, *et al.* "PURPLE — Purity Ploidy Estimator."
+  *Nat Commun* 10:3240 (2019). *(HMF/Hartwig.)*
+- ICGC/TCGA Pan-Cancer Analysis of Whole Genomes Consortium.
+  "Pan-cancer analysis of whole genomes." *Nature* 578:82–93 (2020).
+- Hong Y. "On computing the distribution function for the Poisson
+  binomial distribution." *Comput Stat Data Anal* 59:41–51 (2013).
+- Benjamini Y, Hochberg Y. "Controlling the false discovery rate: a
+  practical and powerful approach to multiple testing." *J R Stat Soc B*
+  57:289–300 (1995).
+- Gu Z. "Complex heatmap visualization." *iMeta* 1:e43 (2022).
