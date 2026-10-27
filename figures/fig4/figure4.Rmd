@@ -13,7 +13,7 @@ Code in 07_rna was run before the figure plots below.
 
 ```{r}
 library(svglite)
-
+library(Seurat)
 umap_hist <- DimPlot(cell_obj, reduction = "umap", group.by = "histology_level2",
                      pt.size = 3, label = FALSE) +
   scale_colour_manual(values = histology_colors, na.value = "grey80") +

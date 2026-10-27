@@ -120,10 +120,10 @@ awk '/^>/{if (NR==1) {print $0} else if (NR>1) {print "\n"$0}}; !/^>/ {printf to
 ```
 
 ```{r}
-library(dplyr)   #v1.2.0
-library(tidyr)   #v1.3.2
-library(purrr)   #v1.2.1
-library(stringr) #v1.6.0
+library(dplyr)  
+library(tidyr)   
+library(purrr)  
+library(stringr) 
 
 #A vector listing all patients (patients.list) needs to be loaded to run this script.
 

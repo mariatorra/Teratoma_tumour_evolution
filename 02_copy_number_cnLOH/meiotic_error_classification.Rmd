@@ -17,8 +17,8 @@ ctrmere.df<-data.frame()
 chrom.perc.df<-data.frame()
 sample.perc.df<-data.frame()
 for (j in (1:(length(lcm.sam)))){
-  ebi_file = list.files(path="/Users/mt26/Library/CloudStorage/GoogleDrive-mt26@sanger.ac.uk/My Drive/PhD/Raheleh/Teratoma/computational_analysis/1_Final_analyses/DNA/ebi_Jan_2025_final/final_run/cn_files/",pattern = lcm.sam[j])
-  temp=read.csv(paste("/Users/mt26/Library/CloudStorage/GoogleDrive-mt26@sanger.ac.uk/My Drive/PhD/Raheleh/Teratoma/computational_analysis/1_Final_analyses/DNA/ebi_Jan_2025_final/final_run/cn_files/",ebi_file, sep=""), header = T, sep = "\t") %>%
+  ebi_file = list.files(path="./cn_files/",pattern = lcm.sam[j])
+  temp=read.csv(paste("./cn_files/",ebi_file, sep=""), header = T, sep = "\t") %>%
     mutate(sample_id=lcm.sam[j], biopsy_id=substr(sample_id, 1,8), patient_id=substr(sample_id,1,7)) %>% dplyr::select(sample_id, biopsy_id, patient_id, chromosome, start, end, copyNumber, segmentStartSupport ,segmentEndSupport, minorAlleleCopyNumber, majorAlleleCopyNumber)
   
   if ("Y" %in% temp$chr) { #male, LOH set to 0 = NO for X and Y chr

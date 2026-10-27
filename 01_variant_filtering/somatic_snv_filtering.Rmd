@@ -31,8 +31,8 @@ Note MQ 0 was also run. This was used downstream to be able to perfom MQ30/MQ0 r
  Strand support (MDR)   | = 3       | Reads on both strands |
 
 ```{r}
-library(dplyr) #v1.2.0
-library(tidyr) #v1.3.2
+library(dplyr) 
+library(tidyr) 
 
 #A vector listing all patients (patients.list) and a vector listing all samples (samples) needs to be loaded to run this script.
 
