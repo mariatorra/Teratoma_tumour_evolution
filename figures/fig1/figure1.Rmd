@@ -1,0 +1,241 @@
+---
+title: "Code used to generate Main Figure 1 of the manuscript"
+output: github_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(eval = FALSE)
+```
+
+## Panel a - Part 1
+
+Illustrations and metadata summaries were generated manually outside R, using BioRender, Adobe Illustrator and PowerPoint.
+
+## Panel a - Part 2
+
+Per-sample substitution and indel burdens and per-patient VAF distributions. Patients are grouped by the median of their per-sample median VAFs (high ≥0.3, mid ≥0.2, low <0.2). Axis labels and patient annotations were added in Adobe Illustrator.
+
+```{r panel-a}
+library(dplyr)
+library(tidyr)
+library(reshape2)
+library(ggpubr)
+library(gridExtra)
+library(ggplot2)
+library(patchwork)
+library(cowplot)
+library(ggbreak)
+library(svglite)   # SVG export
+library(ggh4x)
+
+# Input: Supplementary Table 2 (samples already filtered to those passing QC)
+master.df <- read.csv("Supplementary_Table_2.csv") %>%
+  dplyr::select(patient_id, sample_id, subs_genome_tmb, indel_genome_tmb, vaf = sample_autosome_median_VAF)
+
+patient.order <- c("PD53751", "PD53752", "PD52568", "PD53755", "PD53756", "PD53761", "PD52561", "PD53757", "PD53758", "PD53760", "PD55239", "PD53754", "PD57058", "PD48838", "PD55139", "PD52570", "PD55138", "PD55140", "PD55141", "PD55136", "PD55133")
+
+## insert empty spacer panels after PD48838 and after PD55133
+lev <- patient.order
+lev <- append(lev, "gap1", after = match("PD48838", lev))
+lev <- append(lev, "gap2", after = match("PD55133", lev))
+
+gap_w <- 0.5                                 # gap width relative to a patient panel
+pw <- ifelse(grepl("^gap", lev), gap_w, 1)   # relative panel widths
+
+master.df <- master.df %>% mutate(patient_id = factor(patient_id, levels = lev)) %>% arrange(patient_id)
+
+patient_summary <- master.df %>%
+  group_by(patient_id) %>%
+  summarise(med_of_med = median(vaf, na.rm = TRUE), .groups = "drop") %>%
+  mutate(vaf_group = case_when(med_of_med >= 0.3 ~ "high", med_of_med >= 0.2 ~ "mid", TRUE ~ "low"))
+master.df <- master.df %>% left_join(patient_summary, by = "patient_id")
+
+vaf_colours <- c("high" = "#0B9B5A", "mid" = "#48C9B0", "low" = "#2471A3")
+
+## shared theme
+base_theme <- theme(
+  axis.ticks.x = element_blank(),
+  axis.text.x  = element_blank(),
+  axis.text.y  = element_text(size = 20),
+  panel.grid.major = element_blank(),
+  panel.grid.minor = element_blank(),
+  strip.text.x = element_blank(),
+  strip.background = element_blank(),
+  legend.position = "none",
+  panel.border = element_rect(color = "black", fill = NA),
+  panel.background = element_rect(fill = "grey97"),
+  plot.margin = unit(c(0.1, 0.1, 0, 0.1), "cm"),
+  panel.spacing = unit(1, "mm"))
+
+## p1: substitutions
+p1 <- ggplot(master.df, aes(x = sample_id, y = subs_genome_tmb)) +
+  geom_point(size = 2, color = "#142A64", alpha = 0.7) +
+  facet_grid(. ~ patient_id, scales = "free_x", drop = FALSE) +
+  force_panelsizes(cols = pw) +
+  scale_x_discrete(expand = expansion(add = 0.25)) +
+  scale_y_continuous(labels = function(x) ifelse(x == 0, "", x),
+                     expand = expansion(mult = c(0.03, 0.06))) +
+  labs(y = NULL, x = NULL) + base_theme
+
+## p2: indels
+p2 <- ggplot(master.df, aes(x = sample_id, y = indel_genome_tmb)) +
+  geom_point(size = 2, color = "#386685", alpha = 0.7) +
+  facet_grid(. ~ patient_id, scales = "free_x", drop = FALSE) +
+  force_panelsizes(cols = pw) +
+  scale_x_discrete(expand = expansion(add = 0.25)) +
+  scale_y_continuous(labels = function(x) ifelse(x == 0, "", x),
+                     expand = expansion(mult = c(0.03, 0.06))) +
+  labs(y = NULL, x = NULL) + base_theme
+
+## p3: VAF violins
+p3 <- ggplot(master.df, aes(x = 1, y = vaf, fill = vaf_group)) +
+  geom_violin(trim = TRUE, scale = "width", width = 0.7, colour = NA, alpha = 0.85) +
+  geom_jitter(width = 0.06, height= 0.01, size = 1.2, colour = "grey20", alpha = 0.5) +
+  stat_summary(fun = median, geom = "crossbar", width = 0.4, linewidth = 0.4, colour = "black") +
+  facet_grid(. ~ patient_id, scales = "free_x", drop = FALSE) +
+  force_panelsizes(cols = pw) +
+  scale_fill_manual(values = vaf_colours) +
+  scale_y_continuous(expand = expansion(mult = c(0.03, 0.06))) +
+  labs(y = NULL, x = NULL) +
+  base_theme + theme(strip.background = element_rect(fill = "white", colour = NA))
+
+final.plot <- plot_grid(p1, p2, p3, ncol = 1, align = 'v', rel_heights = c(1, 1, 1))
+
+## vector export
+outfile <- "summary_plot_dna_space.pdf"
+cairo_pdf(outfile, width = 20, height = 8)
+print(final.plot)
+dev.off()
+svglite(sub("\\.pdf$", ".svg", outfile), width = 20, height = 8)
+print(final.plot)
+dev.off()
+```
+
+## Panel b - Copy number and meiotic error type
+
+Left: per-patient median autosomal LOH (%), grouped by inferred meiotic error type (diploid: <5% LOH; I: 5–35%; II: >35–75%; III: >75%). Point shape shows centromeric status (LOH if ≥50% of autosomal centromeres show LOH). Right: genome-wide copy-number profiles (major allele red, minor allele blue) of one example sample per error type.
+
+```{r panel-b}
+library(tidyverse)
+library(patchwork)
+library(svglite)
+library(circlize)
+
+base   <- "path/to/loh_meiotic_errors_analysis/"   # xpat_LOH.csv and xpat_centromere.csv, produced in 02_copy_number_cnLOH/
+cn_dir <- "path/to/cn_files/"                      # per-sample copy-number segment files (*.purple.cnv.somatic.tsv)
+outdir <- "./"                                     # output directory
+
+missing_patients <- c("PD52568", "PD53751")        # no LOH detected, hence absent from the LOH tables; added with 0% LOH and diploid centromeres
+all_chroms <- as.character(1:22)
+err_levels <- c("error_IV", "error_I", "error_II", "error_III")
+err_axis   <- c(error_IV="IV", error_I="I", error_II="II", error_III="III")
+scale_fill_meioticerr <- c("error_I"="grey", "error_II"="grey",
+                           "error_III"="grey", "error_IV"="grey")
+err_labels <- c(error_IV="diploid", error_I="CN-LOH", error_II="CN-LOH", error_III="duplication")
+
+# 1. Boxplot
+diploid_max <- 5; cut1 <- 35; cut2 <- 75
+cen_loh_value <- 1; cen_loh_frac <- 0.5; box_alpha <- 0.6
+err_from_loh <- function(x) dplyr::case_when(
+  x < diploid_max ~ "error_IV", x <= cut1 ~ "error_I",
+  x <= cut2 ~ "error_II", TRUE ~ "error_III")
+
+tl <- read.csv(paste0(base, "xpat_LOH.csv"))
+tl <- tl %>% bind_rows(tibble(patient_id = setdiff(missing_patients, unique(tl$patient_id)),
+                              autosome_LOH_median = 0))
+cen <- read.csv(paste0(base, "xpat_centromere.csv")) %>% filter(!chromosome %in% c("X","Y"))
+cen <- cen %>% bind_rows(expand.grid(patient_id = missing_patients, chromosome = all_chroms,
+                                     stringsAsFactors = FALSE) %>% mutate(values = "0"))
+cen_status <- cen %>% mutate(v = suppressWarnings(as.numeric(values))) %>%
+  group_by(patient_id) %>%
+  summarise(frac_loh = mean(v >= cen_loh_value, na.rm = TRUE), .groups = "drop") %>%
+  mutate(centromere = ifelse(frac_loh >= cen_loh_frac, "LOH", "diploid"))
+patient_meta <- tl %>% left_join(cen_status, by = "patient_id") %>%
+  mutate(error = factor(err_from_loh(autosome_LOH_median), levels = err_levels))
+
+box_plot <- ggplot(patient_meta, aes(error, autosome_LOH_median, fill = error, colour = error)) +
+  geom_boxplot(outlier.shape = NA, width = 0.6, linewidth = 0.4, alpha = box_alpha) +
+  geom_jitter(aes(shape = centromere), width = 0.12, height = 0, size = 1.8, colour = "black") +
+  scale_fill_manual(values = scale_fill_meioticerr, breaks = names(err_labels), labels = err_labels,
+                    name = NULL, guide = guide_legend(override.aes = list(shape = NA, linetype = 0))) +
+  scale_colour_manual(values = scale_fill_meioticerr, guide = "none") +
+  scale_shape_manual(values = c(diploid = 16, LOH = 17), name = "centromere") +
+  scale_x_discrete(labels = err_axis) +
+  scale_y_continuous(limits = c(0, 100), expand = expansion(mult = c(0.02, 0.05))) +
+  labs(x = "meiotic error", y = "% LOH") +
+  theme_classic(base_size = 10) +
+  theme(axis.text = element_text(size = 9), axis.title = element_text(size = 10),
+        legend.position = "bottom", legend.box = "horizontal", legend.direction = "horizontal",
+        legend.key.size = unit(3, "mm"), legend.text = element_text(size = 9),
+        legend.title = element_text(size = 9))
+
+# 2. CN panels (one example sample per error type)
+Y_MIN <- -0.5; Y_MAX <- 2.5; OFF <- 0.08; LWD_SEG <- 1.0
+COL_MAJOR <- "#c44e52"; COL_MINOR <- "#3a7cc4"
+examples <- tibble(
+  error = c("error_IV", "error_I", "error_II", "error_III"),
+  file  = paste0(cn_dir, c("PD53751-PD53751a_lo0008", "PD52561-PD52561a_lo0020",
+                           "PD53757-PD53757a_lo0015", "PD53758-PD53758a_lo0032"),
+                 ".purple.cnv.somatic.tsv"))
+chr_order  <- paste0("chr", 1:22)
+cytoband   <- read.cytoband(species = "hg19")$df
+chr_len    <- tapply(cytoband$V3, cytoband$V1, max)[chr_order]
+offset     <- setNames(cumsum(c(0, head(as.numeric(chr_len), -1))), chr_order)
+genome_len <- sum(as.numeric(chr_len))
+chr_bg <- tibble(chr = chr_order, xmin = offset, xmax = offset + as.numeric(chr_len),
+                 mid = offset + as.numeric(chr_len)/2, band = rep(c(0, 1), length.out = length(chr_order)))
+read_cnv <- function(f) {
+  read.delim(f, stringsAsFactors = FALSE) %>%
+    filter(method != "STRUCTURAL_VARIANT") %>%
+    mutate(chr = paste0("chr", chromosome)) %>%
+    filter(chr %in% chr_order) %>%
+    transmute(chr, gstart = offset[chr] + start, gend = offset[chr] + end,
+              major = copyNumber - minorAlleleCopyNumber, minor = minorAlleleCopyNumber)
+}
+segs <- examples %>% mutate(data = map(file, read_cnv))
+
+make_panel <- function(df, err, show_x) {
+  ggplot() +
+    geom_rect(data = filter(chr_bg, band == 1),
+              aes(xmin = xmin, xmax = xmax, ymin = -Inf, ymax = Inf), fill = "grey95") +
+    geom_vline(xintercept = c(offset, genome_len), colour = "grey80", linewidth = 0.2) +
+    geom_hline(yintercept = 0, colour = "grey80", linewidth = 0.2) +
+    geom_segment(data = df, aes(x = gstart, xend = gend, y = major + OFF, yend = major + OFF),
+                 colour = COL_MAJOR, linewidth = LWD_SEG) +
+    geom_segment(data = df, aes(x = gstart, xend = gend, y = minor - OFF, yend = minor - OFF),
+                 colour = COL_MINOR, linewidth = LWD_SEG) +
+    scale_x_continuous(limits = c(0, genome_len), expand = c(0, 0),
+                       breaks = if (show_x) chr_bg$mid else NULL,
+                       labels = if (show_x) gsub("chr", "", chr_order) else NULL) +
+    scale_y_continuous(breaks = 0:2, expand = c(0, 0)) +
+    coord_cartesian(ylim = c(Y_MIN, Y_MAX)) +
+    labs(x = NULL, y = NULL) +
+    theme_minimal(base_size = 7) +
+    theme(panel.grid.major.x = element_blank(), panel.grid.minor = element_blank(),
+          panel.grid.major.y = element_line(linewidth = 0.15, colour = "grey88"),
+          panel.border = element_rect(colour = "black", fill = NA, linewidth = 0.3),
+          axis.text.x = if (show_x) element_text(size = 5) else element_blank(),
+          axis.text.y = element_text(size = 5),
+          plot.margin = margin(2, 5, 2, 3))
+}
+## chr axis only on the bottom panel of the stack (error_IV)
+p <- setNames(
+  pmap(list(segs$data, segs$error, segs$error == "error_IV"),
+       function(d, e, sx) make_panel(d, e, sx)),
+  segs$error)
+
+# 3. Assemble
+cn_column <- p[["error_III"]] / p[["error_II"]] / p[["error_I"]] / p[["error_IV"]]
+
+combined <- (box_plot + cn_column + plot_layout(widths = c(2, 3))) +
+  plot_layout(guides = "collect") &
+  theme(legend.position = "bottom", legend.direction = "horizontal",
+        legend.justification = "center")
+
+# 4. Export
+outfile <- paste0(outdir, "fig1_boxplot_plus_cn_column_grey.svg")
+svglite(outfile, width = 183/25.4, height = 70/25.4)
+print(combined)
+dev.off()
+file.exists(outfile)
+```

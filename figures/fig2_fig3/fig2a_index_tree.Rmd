@@ -1,0 +1,77 @@
+---
+title: "Code used to generate main Figure 2 panel a of the manuscript"
+output: github_document
+---
+  
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(eval = FALSE)
+```
+
+---
+title: "Code used to generate main Figure 2 panel a of the manuscript"
+output: github_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(eval = FALSE)
+```
+
+## Figure 2a - Phylogenetic tree of the index case
+
+Phylogeny of the index immature teratoma (PD48838 / IT_index), built from somatic SNVs (see `04_phylogenetics/`), with tips coloured by microbiopsy histology. Annotations for metastatic and relapsed lesions and the truncal cnLOH were added in Adobe Illustrator.
+
+```{r}
+library(dplyr)
+library(ape)
+library(ggtree)
+library(treeio)
+library(ggplot2)
+library(svglite)
+
+scale_fill_germ_layer <- c("ectoderm" = "#7FB1E6", "endoderm" = "#FFE066", "mesoderm" = "#F77F87")
+histology_colors <- c("epithelium_endoderm" = "#bad97c", "epithelium_ectoderm" = "#7cd999", "neural_mature" = "#bbedeb","neural_intermediate" = "royalblue", "neural_immature" = "navy","neural_immature_with_rosettes" = "navy", "muscle" = "#EF5C5C", "cartilage" = "pink","stroma" = "orange", "pilosebaceous_unit"="#a37955", "tooth" ="#C154C1",  "struma_ovarii"="plum4", "lymphocytes" ="mediumpurple1", "choroid_plexus"="#008B8B")
+
+# Input: metadata = Supplementary Table 2, loaded as a data frame.
+# Neural histology is split by maturity and epithelium by germ layer.
+# PD48838f_lo0041 (not in the tree) is removed from the metadata because its histology could not be assigned confidently during manual annotation.
+metadata<-metadata %>% mutate(histology_level2 = if_else(histology_level2 == "neural", paste0(histology_level2, "_", lcm_cut_maturity), histology_level2)) %>% mutate(histology_level2 = if_else(histology_level2 == "epithelium", paste0(histology_level2, "_", histology_level1), histology_level2)) %>% filter(sample_id!="PD48838f_lo0041")
+
+## biopsy-level rename dictionary (PD id -> paper biopsy number) + tip renamer
+biopsy_dict <- c(
+  "PD48838a"="B01", "PD48838c"="B02", "PD48838d"="B03",
+  "PD48838e"="B04", "PD48838f"="B05", "PD48838g"="B06",
+  "PD48838h"="B07", "PD48838i"="B08") # e.g., sample_id like PD48838f_lo0041 -> B05-C41
+rename_tip <- function(x) {
+  parts <- strsplit(x, "_", fixed = TRUE)[[1]]
+  biopsy <- biopsy_dict[parts[1]]
+  cut <- sub("^lo0*", "", parts[2])   # lo0041 -> 41
+  ifelse(is.na(biopsy), x, paste0(biopsy, "-C", cut))
+}
+
+# Sequoia tree for PD48838 obtained as described in (04_phylogenetics/)
+trees<-list.files(path = "path/to/rooted_trees/PD48838/", pattern="_tree_with_branch_length.tree" , recursive = T, full.names = T)
+file <- trees[1]
+pid <- sub(".*\\/(PD[0-9]+)\\/.*", "\\1", file)
+meta_patient <- metadata %>% filter(patient_id == pid)
+tree <- read.tree(file)
+tree_plot <- ggtree(tree)
+tree_df <- tree_plot$data %>% left_join(meta_patient %>% dplyr::select(sample_id, histology_level2), by = c("label" = "sample_id")) %>%
+  mutate(clean_label = if_else(isTip & label != "Ancestral", vapply(label, rename_tip, character(1)), ""))
+xr <- diff(range(tree_plot$data$x, na.rm = TRUE))
+auto_offset <- 0.03 * xr
+auto_xlim <- max(tree_plot$data$x, na.rm = TRUE) + 0.35 * xr
+p1 <- ggtree(tree) %<+% tree_df +
+  geom_tree() +
+  geom_point2(aes(subset = isTip, color = histology_level2), size = 2) +
+  geom_tiplab(aes(subset = isTip, label = clean_label), size = 2.5, offset = auto_offset, hjust = 0, align = FALSE) +
+  scale_color_manual(values = histology_colors, na.translate = FALSE) +
+  theme_tree2() +
+  theme(axis.text.x = element_text(size = 8.5), legend.position = "none") +
+  xlim(0, auto_xlim)
+
+outfile <- "all_patient_trees_autosomes_Index.svg"
+svglite(outfile, width = 4.02, height = 6.69)   
+print(p1)
+dev.off()
+file.exists(outfile)
+```

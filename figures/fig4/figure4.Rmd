@@ -1,0 +1,268 @@
+---
+title: "Code used to generate the Figure 4 of the manuscript"
+output: github_document
+---
+  
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(eval = FALSE)
+```
+
+Code in 07_rna was run before the figure plots below.
+
+## Panel a 
+
+```{r}
+library(svglite)
+
+umap_hist <- DimPlot(cell_obj, reduction = "umap", group.by = "histology_level2",
+                     pt.size = 3, label = FALSE) +
+  scale_colour_manual(values = histology_colors, na.value = "grey80") +
+  labs(title = NULL, x = "UMAP 1", y = "UMAP 2") +
+  theme(legend.position = "right",
+        legend.text  = element_text(size = 11),
+        legend.title = element_blank(),
+        axis.title   = element_text(size = 16),
+        axis.text    = element_text(size = 13),
+        plot.subtitle = element_text(size = 12))
+svglite("umap_histology.svg", width = 9, height = 7)
+print(umap_hist)
+dev.off()
+```
+
+## Panel b
+
+```{r}
+library(svglite)
+clust_meta <- cluster_sample_df %>% left_join(metadata %>% dplyr::select(sample_id, histology_level2), by = "sample_id") #extract neural clusters
+neuronal_clusters <- clust_meta %>%
+  mutate(is_neural = grepl("^neural", histology_level2)) %>%
+  group_by(cluster) %>%
+  summarise(neural_share = mean(is_neural), .groups = "drop") %>%
+  filter(neural_share >= 0.5) %>% pull(cluster)
+cat("Neuronal clusters:", paste(neuronal_clusters, collapse = ", "), "\n")
+
+## bounding box of those clusters on the EXISTING umap (crop)
+emb <- as.data.frame(Embeddings(cell_obj, "umap")); colnames(emb) <- c("U1","U2")
+emb$cluster <- as.character(cell_obj$RNA_snn_res.2.3)
+nxy <- emb %>% filter(cluster %in% neuronal_clusters)
+xr <- range(nxy$U1); yr <- range(nxy$U2)
+px <- diff(xr)*0.05; py <- diff(yr)*0.05
+xlim <- xr + c(-px, px); ylim <- yr + c(-py, py)
+
+## zoom with cluster labels: SUBSET to neuronal clusters
+neuro <- subset(cell_obj, idents = neuronal_clusters)
+
+## distinct grey shades, one per neuronal cluster
+nk <- length(neuronal_clusters)
+cluster_greys <- setNames(grey.colors(nk, start = 0.1, end = 0.75), sort(neuronal_clusters))
+
+umap_zoom_clusters <- DimPlot(neuro, reduction = "umap", group.by = "RNA_snn_res.2.3",
+                              label = TRUE, label.size = 5, pt.size = 3,
+                              label.color = "red", repel = TRUE) +
+  scale_colour_manual(values = cluster_greys) +
+  coord_cartesian(xlim = xlim, ylim = ylim) +
+  labs(title = NULL, x = "UMAP 1", y = "UMAP 2") +
+  theme(legend.position = "none",
+        axis.title = element_text(size = 16), axis.text = element_text(size = 13))
+svglite("umap_neuronal_zoom_clusters.svg", width = 8, height = 7)
+print(umap_zoom_clusters)
+dev.off()
+
+##zoom histo colouring
+umap_zoom_hist <- DimPlot(cell_obj, reduction = "umap", group.by = "histology_level2",
+                          pt.size = 3, label = FALSE) +
+  scale_colour_manual(values = histology_colors, na.value = "grey80") +
+  coord_cartesian(xlim = xlim, ylim = ylim) +
+  labs(title = NULL, x = "UMAP 1", y = "UMAP 2") +
+  theme(legend.position = "none",
+        axis.title = element_text(size = 16), axis.text = element_text(size = 13))
+
+## recolour the existing point layer to shape 21 (fill + outline)
+umap_zoom_hist$layers[[1]]$aes_params$shape  <- 21
+umap_zoom_hist$layers[[1]]$aes_params$colour <- "grey20"   # outline colour
+umap_zoom_hist$layers[[1]]$aes_params$stroke <- 0.4        # outline thickness
+umap_zoom_hist$layers[[1]]$aes_params$size   <- 3.6 
+umap_zoom_hist <- umap_zoom_hist +
+  aes(fill = umap_zoom_hist$data$histology_level2) +       # move colour mapping to fill
+  scale_fill_manual(values = histology_colors, na.value = "grey80")
+svglite("umap_neuronal_zoom_histology_o.svg", width = 8, height = 7)
+print(umap_zoom_hist)
+dev.off()
+```
+
+## Panel c
+
+```{r}
+library(ComplexHeatmap)
+library(circlize)
+
+neural_markers <- c(
+  "GFAP","AQP4","KCNJ10","OLIG1",      # cluster 4 - mature neuroglia (astrocytic + oligodendroglial)
+  "DCX","ELAVL3","STMN4","KCNQ2",      # cluster 7 - immature/differentiating neurons
+  "HES5","NEUROG2",                    # cluster 7 - neurogenic progenitors
+  "FOLR1","OTX2","HTR2C","LMX1A")      # cluster 6 - choroid plexus epithelium
+neural_clusters <- c("4", "7", "6")    
+
+## flag any marker absent from the normalised matrix
+missing <- setdiff(neural_markers, rownames(edger.df))
+if (length(missing)) message("Markers not in edger.df: ", paste(missing, collapse = ", "))
+neural_markers <- intersect(neural_markers, rownames(edger.df))
+
+## mean normalised expression per cluster
+expr <- edger.df[neural_markers, , drop = FALSE]
+csd  <- cluster_sample_df %>% filter(cluster %in% neural_clusters)
+mat <- sapply(neural_clusters, function(cl) {
+  s <- csd$sample_id[csd$cluster == cl]
+  s <- intersect(s, colnames(expr))
+  rowMeans(expr[, s, drop = FALSE])
+})                                   # rows = genes, cols = clusters
+mat <- t(mat)                        # rows = clusters, cols = genes
+rownames(mat) <- paste0("cluster ", neural_clusters)
+
+## z-score each gene across the 3 clusters so colours are comparable per marker
+mat_z <- scale(mat)                  # scales columns (genes)
+
+col_fun <- colorRamp2(c(-1.2, 0, 1.2), c("#3a7cc4", "white", "#c44e52"))
+
+ht <- Heatmap(mat_z,
+  name = "z-scored\nlogCPM",
+  col = col_fun,
+  cluster_rows = FALSE, cluster_columns = FALSE,   # keep marker/cluster order
+  row_names_side = "left", column_names_side = "top",
+  column_names_rot = 45,
+  row_names_gp = gpar(fontsize = 11), column_names_gp = gpar(fontsize = 10),
+  rect_gp = gpar(col = "grey60", lwd = 0.5),
+  heatmap_legend_param = list(title_gp = gpar(fontsize = 9), labels_gp = gpar(fontsize = 8)))
+
+fig4_dir <- outdir
+svglite("fig4_panelC_neural_marker_heatmap.svg", width = 8, height = 3.2)
+draw(ht)
+dev.off()
+```
+
+## Panel d
+
+```{r}
+library(ggrepel)
+library(ggplot2)
+library(dplyr)
+library(tidyr)
+library(svglite)
+library(systemfonts)
+FONT <- "Arial"
+
+#Input
+#dge_results: DREAM_results.csv from 07_rna DGE code
+## Volcano: mature vs immature neural IT
+logfc_threshold <- 2
+pval_threshold  <- 0.05
+
+dge_results$gene <- rownames(dge_results)
+colnames(dge_results) <- c("logfc", "AveExpr", "t", "P.Value", "padj", "B", "z.std", "gene")
+
+dge_results$category <- "Not Significant"
+dge_results$category[dge_results$logfc >=  logfc_threshold & dge_results$padj < pval_threshold] <- "Upregulated"
+dge_results$category[dge_results$logfc <= -logfc_threshold & dge_results$padj < pval_threshold] <- "Downregulated"
+
+color_map <- c("Upregulated" = "#d45555", "Downregulated" = "#8cb5db", "Not Significant" = "gray")
+
+highlight_genes <- c(
+  "DCX","SOX4","SRRM4","SCRT2","KCNQ2",   # immature neuronal (up in immature)
+  "DNMT3B",                               # embryonic / de novo methylation (up in immature)
+  "GFAP","AQP4","MLC1","S100B",           # mature astrocyte (up in mature)
+  "GBP1","HLA-DRA","C1QA")                # interferon / antigen presentation / microglia (up in mature)
+highlight_subset <- dge_results %>% filter(gene %in% highlight_genes)
+missing_hl <- setdiff(highlight_genes, dge_results$gene)
+if (length(missing_hl)) message("Highlight genes not in results: ", paste(missing_hl, collapse = ", "))
+
+p <- ggplot(dge_results, aes(x = logfc, y = -log10(padj), color = category)) +
+  geom_point(alpha = 0.5, size = 4) +
+  scale_color_manual(values = color_map) +
+  geom_vline(xintercept = c(-logfc_threshold, logfc_threshold), linetype = "dashed") +
+  geom_hline(yintercept = -log10(pval_threshold), linetype = "dashed") +
+  geom_point(data = highlight_subset, color = "black", size = 5) +
+  geom_text_repel(data = highlight_subset, aes(label = gene),
+                  family = FONT, size = 5.5, fontface = "bold.italic", color = "black",
+                  bg.color = "white", bg.r = 0.15,
+                  nudge_x = ifelse(highlight_subset$logfc < 0, -1.5, 1.5),
+                  max.overlaps = Inf, box.padding = 0.5, point.padding = 0.3, force = 3,
+                  segment.color = "grey50", segment.size = 0.3,
+                  min.segment.length = 0, seed = 1) +
+  scale_x_continuous(expand = expansion(mult = 0.12)) +
+  scale_y_continuous(expand = expansion(mult = c(0.02, 0.12))) +
+  coord_cartesian(clip = "off") +
+  labs(x = "Log2 fold change (immature vs mature neural)",
+       y = "-Log10 adjusted P-value", color = "Gene category") +
+  theme_minimal(base_family = FONT) +
+  theme(text          = element_text(family = FONT),
+        legend.position = "right",
+        plot.margin   = margin(15, 15, 15, 15),
+        axis.title    = element_text(family = FONT, size = 18),
+        axis.text     = element_text(family = FONT, size = 20),
+        legend.text   = element_text(family = FONT, size = 15),
+        legend.title  = element_text(family = FONT, size = 17))
+
+outfile <- "fig4_panelC_volcano_neural_maturity.svg"
+svglite(outfile, width = 12, height = 10, fix_text_size = FALSE)
+print(p)
+dev.off()
+file.exists(outfile)
+```
+
+## Panel e
+
+```{r}
+library(dplyr) 
+library(tidyr)
+library(ggplot2)
+library(patchwork)
+
+select<-dplyr::select
+# Input
+#signif_gsea:significant_gsea_results.csv from 07_rna/ output
+
+signif_gsea$pathway <- gsub("HALLMARK_", "", signif_gsea$pathway)
+signif_gsea$pathway <- gsub("_", " ", signif_gsea$pathway)
+
+cols <- c("neural immature", "neural mature")
+fill_lims <- c(0, max(abs(signif_gsea$NES)))   
+
+make_hm <- function(dat){
+  hm <- dat %>% mutate(direction = ifelse(NES > 0, cols[1], cols[2]), absNES = abs(NES)) %>%
+    select(pathway, direction, absNES)
+  full <- expand.grid(pathway = unique(hm$pathway), direction = cols, stringsAsFactors = FALSE) %>%
+    left_join(hm, by = c("pathway","direction")) %>%
+    mutate(direction = factor(direction, levels = cols))
+  ord <- dat %>% arrange(NES) %>% pull(pathway)
+  full$pathway <- factor(full$pathway, levels = ord)
+  full
+}
+
+plot_hm <- function(full, show_legend){
+  ggplot(full, aes(x = direction, y = pathway, fill = absNES)) +
+    geom_tile(color = "white", linewidth = 0.5) +
+    geom_text(aes(label = ifelse(is.na(absNES), "", sprintf("%.1f", absNES))), size = 3) +
+    scale_fill_gradient(low = "#Fddbc7", high = "#67001f", na.value = "grey95",
+                        name = "|NES|", limits = fill_lims) +
+    scale_x_discrete(position = "top") +
+    labs(x = NULL, y = NULL) +
+    theme_minimal(base_size = 11) +
+    theme(axis.text.x = element_text(size = 11, face = "bold", angle = 90, hjust = 0, vjust = 0.5),
+          axis.text.y = element_text(size = 10),
+          panel.grid = element_blank(),
+          legend.position = if (show_legend) "right" else "none")
+}
+
+ord_all <- signif_gsea %>% arrange(desc(NES)) %>% pull(pathway)
+half <- ceiling(length(ord_all) / 2)
+g1 <- plot_hm(make_hm(signif_gsea %>% filter(pathway %in% ord_all[1:half])), show_legend = FALSE)
+g2 <- plot_hm(make_hm(signif_gsea %>% filter(pathway %in% ord_all[(half+1):length(ord_all)])), show_legend = TRUE)
+
+combined <- g1 + g2 + plot_layout(ncol = 2)
+
+ggsave("gsea_heatmap_sidebyside.pdf", combined, width = 9, height = 7)
+ggsave("gsea_heatmap_sidebyside.svg", combined, width = 9, height = 7)
+ggsave("gsea_heatmap_half1.svg", g1, width = 4, height = 6.5)
+ggsave("gsea_heatmap_half2.svg", g2, width = 5, height = 6.5)
+```
+
