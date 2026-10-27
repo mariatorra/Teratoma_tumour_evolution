@@ -35,7 +35,7 @@ Note some figures were edited in Illustrator post R.
 
 ## Software environment
 
-Versions of all tools and reference data are listed in `SOFTWARE_VERSIONS.md`. Input files are set at the top of each script and must be pointed to locally obtained data.
+Versions of the tools and reference data used for the reported results are listed in [`SOFTWARE_VERSIONS.md`](SOFTWARE_VERSIONS.md). A complete list of all installed packages is given in [`software_versions/SOFTWARE_VERSIONS_DETAILED.md`](software_versions/SOFTWARE_VERSIONS_DETAILED.md), and the versions of all packages loaded by each script are recorded in the `sessionInfo_*.txt` file next to that script. Input files are defined at the top of each script or code chunk (or described in comments where data are loaded beforehand) and must be pointed to locally obtained data.
 
 ## Data
 
