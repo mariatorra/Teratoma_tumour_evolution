@@ -21,17 +21,7 @@ Each Rmd documents its analysis steps and references the corresponding section o
 
 ## Plotting
 
-Code to generate figures is found in `figures/`:
-
-| Figure | Script |
-|---|---|
-| Figure 1 | `figures/FILENAME.Rmd` |
-| Figure 2 | `figures/FILENAME.Rmd` |
-| Figure 3 | `figures/FILENAME.Rmd` |
-| Figure 4 | `figures/FILENAME.Rmd` |
-| Supplementary Figures | `figures/FILENAME.Rmd` |
-
-Note some figures were edited in Illustrator post R.
+Code to generate figures is found in `figures/`. Note some figures were edited in Illustrator post R.
 
 ## Software environment
 
